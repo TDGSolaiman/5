@@ -1,0 +1,1677 @@
+<!DOCTYPE html>
+<html lang="nl">
+<head>
+  <!--
+  Sovexa Labs pause listener
+  Paste this <script> into the <head> of EACH of the four apps' index.html,
+  BEFORE any other <script>. Then redeploy each app on Vercel.
+
+  It lets the Shopify homepage pause and resume this animation, and tells the
+  homepage when a visitor interacts with it. Nothing changes when the app is
+  opened on its own (outside the homepage).
+-->
+<script>
+(function () {
+  var nativeRaf = window.requestAnimationFrame.bind(window);
+  var nativeCancel = window.cancelAnimationFrame.bind(window);
+  var paused = false;
+  var queued = new Map();
+  var nextId = -1;
+
+  // While paused, frame callbacks are held instead of run, so the loop fully stops.
+  window.requestAnimationFrame = function (callback) {
+    if (!paused) return nativeRaf(callback);
+    var id = nextId--;
+    queued.set(id, callback);
+    return id;
+  };
+  window.cancelAnimationFrame = function (id) {
+    if (queued.has(id)) { queued.delete(id); return; }
+    nativeCancel(id);
+  };
+
+  function pause() {
+    paused = true;
+  }
+
+  function play() {
+    if (!paused) return;
+    paused = false;
+    var callbacks = Array.from(queued.values());
+    queued.clear();
+    // Each app clamps its time step, so the first frame after resuming does not jump.
+    callbacks.forEach(function (callback) { nativeRaf(callback); });
+  }
+
+  window.addEventListener('message', function (event) {
+    var data = event.data;
+    if (!data || data.source !== 'Sovexa Labs-host') return;
+    if (data.type === 'pause') pause();
+    if (data.type === 'play') play();
+  });
+
+  function activate() {
+    if (window.parent === window) return;
+    window.parent.postMessage({ source: 'Sovexa Labs-embed', type: 'activate' }, '*');
+  }
+  ['pointerdown', 'keydown', 'touchstart'].forEach(function (type) {
+    window.addEventListener(type, activate, { capture: true, passive: true });
+  });
+
+  if (window.parent !== window) {
+    window.parent.postMessage({ source: 'Sovexa Labs-embed', type: 'ready' }, '*');
+  }
+})();
+</script>
+
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Will It Overflow?</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #0b0b14; overflow: hidden; }
+  canvas { display: block; width: 100%; height: 100%; }
+
+  #gear {
+    position: fixed; top: calc(env(safe-area-inset-top, 0px) + 10px); right: 10px; z-index: 10;
+    background: rgba(30,30,50,.85); color: #fff; border: 1px solid #55557a; border-radius: 22px;
+    padding: 10px 16px; font: 600 15px Arial, sans-serif; cursor: pointer;
+  }
+  #panel {
+    position: fixed; top: calc(env(safe-area-inset-top, 0px) + 58px); right: 10px; z-index: 10;
+    width: min(300px, calc(100vw - 20px)); box-sizing: border-box;
+    background: rgba(20,20,36,.95); color: #e8e8f4; border: 1px solid #55557a; border-radius: 16px;
+    padding: 14px; font: 14px Arial, sans-serif; display: none; flex-direction: column; gap: 12px;
+  }
+  #panel.open { display: flex; }
+  #panel label { display: flex; flex-direction: column; gap: 6px; }
+  #panel label.row { flex-direction: row; align-items: center; gap: 8px; }
+  #panel select, #panel input[type=color] {
+    background: #2a2a44; color: #fff; border: 1px solid #55557a; border-radius: 8px; padding: 8px; font-size: 15px;
+  }
+  #panel input[type=color] { height: 42px; padding: 2px; width: 100%; box-sizing: border-box; }
+  #panel input[type=range] { width: 100%; }
+  #panel button {
+    border: 0; border-radius: 10px; padding: 12px; font: 700 15px Arial, sans-serif; cursor: pointer;
+    background: #4a4a78; color: #fff;
+  }
+  #panel button#recBtn { background: #d8334a; }
+  #panel button#recBtn.on { background: #fff; color: #d8334a; }
+  .hint { color: #8a8aa8; font-size: 12px; margin-top: -4px; }
+  #panel a#recDownload[hidden] { display: none; }
+#panel a#recDownload:not([hidden]) {
+  display: block;
+  text-align: center;
+  text-decoration: none;
+  border-radius: 10px;
+  padding: 12px;
+  font: 700 15px Arial, sans-serif;
+  background: #218653;
+  color: #fff;
+}
+
+#soundPrompt {
+  position: fixed;
+  inset: 0;
+  z-index: 9999;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(0, 0, 0, 0.45);
+  backdrop-filter: blur(5px);
+}
+
+.soundPromptBox {
+  width: min(320px, 85vw);
+  padding: 25px;
+  border-radius: 18px;
+  background: #181818;
+  color: white;
+  text-align: center;
+  border: 1px solid #383838;
+  font-family: Arial, sans-serif;
+}
+
+.soundPromptIcon {
+  font-size: 34px;
+  margin-bottom: 12px;
+}
+
+.soundPromptTitle {
+  font-size: 21px;
+  font-weight: bold;
+  margin-bottom: 9px;
+}
+
+.soundPromptText {
+  font-size: 13px;
+  color: #aaa;
+  line-height: 1.5;
+  margin-bottom: 20px;
+}
+
+#enableSoundBtn {
+  width: 100%;
+  padding: 13px;
+  border: none;
+  border-radius: 10px;
+  background: white;
+  color: black;
+  font-size: 14px;
+  font-weight: bold;
+  cursor: pointer;
+}
+
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+
+<button id="gear">⚙ Options</button>
+
+<div id="soundPrompt">
+  <div class="soundPromptBox">
+    <div class="soundPromptIcon">🔊</div>
+    <div class="soundPromptTitle">Enjoy the sounds?</div>
+    <div class="soundPromptText">
+      Enable sound effects for the full experience.
+    </div>
+    <button id="enableSoundBtn">Enable Sound</button>
+  </div>
+</div>
+
+<div id="panel">
+  <label>Speed: <b id="speedVal">1.0×</b>
+    <input type="range" id="speed" min="0.25" max="3" step="0.05" value="1">
+  </label>
+
+  <label class="row"><input type="checkbox" id="recRestart" checked> Restart when recording starts</label>
+  <label class="row"><input type="checkbox" id="recAuto" checked> Stop recording after overflow</label>
+<label class="row"><input type="checkbox" id="recAutoDownload" checked> Automatically download after recording</label>
+<label class="row">Audio delay (ms) <input type="number" id="recAudioDelay" value="180" step="50" min="0" max="3000" style="width:80px"></label>
+<label>Recording quality
+  <select id="recQuality">
+    <option value="0">Screen (default)</option>
+    <option value="1080">Full HD – 1080p</option>
+    <option value="1440">2K – 1440p</option>
+    <option value="2160">4K – 2160p</option>
+  </select>
+</label>
+  <div class="hint" id="recInfo"></div>
+  <button id="recBtn">● Start recording</button>
+<a id="recDownload" hidden>↓ Download recording</a>
+  <div class="hint">The menu is not included in the recording.</div>
+
+  <button id="restartBtn">↻ Restart</button>
+  <div style="margin-top:18px; padding-top:14px; border-top:1px solid #444;">
+  <label class="row">
+    <input type="checkbox" id="soundToggle" checked>
+    Sound effects
+  </label>
+
+  <label>Volume: <b id="soundVolumeVal">35%</b>
+    <input type="range" id="soundVolume" min="0" max="100" value="35">
+  </label>
+</div>
+
+</div>
+<script>
+// ====== SETTINGS (feel free to adjust) ======
+const SPLIT_COOLDOWN = 1.0;    // seconds before a ball can be crushed again (higher = slower)
+const CRUSHER_TRAVEL_TIME = 1.230769;  // 30% faster than 1.6 seconds per crossing
+const CRUSHER_SIDE_PAUSE = 0.56; // double pause at each side
+const WEDGE_HALF     = 0.30;   // halve breedte van de crusher (radialen) - higher = wider
+const WEDGE_LENGTH   = 1.0;    // lengte van de crusher (1 = precies tot aan de zijkant van de arena)
+const HUB_RADIUS     = 0.14;   // grootte van het massieve scharnierblok onderin (ballen kunnen daar niet in)
+const OVERFLOW_ZONE  = 0.62;   // de "bovenzone": alles boven dit punt (0 = midden, 1 = bovenrand) telt voor overflow
+const OVERFLOW_FILL  = 0.36;   // hoe vol die bovenzone moet zitten met ballen (0.30 = 30%)
+const OVERFLOW_HOLD  = 1.0;    // seconden dat het vol moet blijven voordat de ring explodeert
+// ===========================================
+
+const TAU = Math.PI * 2;
+const canvas = document.getElementById("c");
+const ctx = canvas.getContext("2d");
+
+// Aparte verticale opnamecanvas voor TikTok
+const recordCanvas = document.createElement("canvas");
+recordCanvas.width = 1080;
+recordCanvas.height = 1920;
+
+const recordCtx = recordCanvas.getContext("2d");
+
+let displayDpr = 1, W, H, dpr, R, Ri, cx, cy, S, rb, P, L, Rr, nL, nR, G, zoneY, zoneArea, wedgeLen, hubR;
+const SEG = 72;
+let balls, t, state, burstT, pieces;
+let swingA = 0.7, wedgeTouch = false, wedgeSpeed = 0;
+let spawnQueue = [], fx = [], sparks = [];
+let baseLayer = null, ringLayer = null;
+let hueSprites = [];
+let overflowTimer = 0, checkAcc = 0;
+
+// ---------- opties (worden door het menu onderaan aangepast) ----------
+let simSpeed = 1;
+
+function resize() {
+  displayDpr = Math.min(window.devicePixelRatio || 1, 1.5);
+  dpr = displayDpr;
+  W = window.innerWidth; H = window.innerHeight;
+  canvas.width = Math.round(W * dpr); canvas.height = Math.round(H * dpr);
+
+  R  = Math.min(W * 0.47, H * 0.38);
+  Ri = R * 0.945;                // binnenkant van de ring
+  cx = W / 2; cy = H * 0.53;
+  S  = R / 400;                  // schaalfactor
+  rb = Math.max(2.5, R * 0.02);  // radius van een bal
+  G  = 159.6 * S;                // nog eens 50% meer dan 106.4
+
+  const phi = 0.22;
+  P  = { x: cx, y: cy + R * 0.82 };                          // draaipunt onderaan
+  L  = { x: cx - Ri * Math.cos(phi), y: cy + Ri * Math.sin(phi) };
+  Rr = { x: cx + Ri * Math.cos(phi), y: cy + Ri * Math.sin(phi) };
+
+  nL = floorNormal(P, L);
+  nR = floorNormal(P, Rr);
+  // crusher zwaait tot hij precies PLAT op de vloer ligt (geen ruimte meer ertussen)
+  swingA = Math.atan2(Math.abs(L.x - P.x), Math.abs(L.y - P.y)) - WEDGE_HALF + 0.003;
+  wedgeLen = WEDGE_LENGTH * Math.hypot(L.x - P.x, L.y - P.y);   // tot precies aan de ring
+  hubR = R * HUB_RADIUS;
+
+  // bovenzone voor de overflow-controle
+  const d = OVERFLOW_ZONE * R;
+  zoneY = cy - d;
+  zoneArea = Ri * Ri * Math.acos(d / Ri) - d * Math.sqrt(Ri * Ri - d * d);
+
+  hueSprites = [];
+  buildLayers();
+  reset();
+}
+
+// Tekent alles opnieuw in een andere resolutie (zonder de animatie te herstarten)
+function setRenderScale(d) {
+  dpr = d;
+  canvas.width = Math.round(W * dpr); canvas.height = Math.round(H * dpr);
+  hueSprites = [];
+  buildLayers();
+}
+
+function floorNormal(a, b) {
+  let nx = -(b.y - a.y), ny = (b.x - a.x);
+  const len = Math.hypot(nx, ny);
+  nx /= len; ny /= len;
+  if (ny > 0) { nx = -nx; ny = -ny; }  // altijd omhoog
+  return { x: nx, y: ny };
+}
+
+function reset() {
+  balls = [{ x: cx, y: cy - Ri * 0.78, vx: 0, vy: 0, h: 20, rh: Math.random() * 360, cd: 0, pop: 0 }];
+  t = 0; state = "play"; burstT = 0; pieces = [];
+  spawnQueue = []; fx = []; sparks = [];
+  overflowTimer = 0; checkAcc = 0;
+}
+
+// ---------- crusher (wig) ----------
+let wedgePoly = [], wedgeN = [], theta = 0, thetaDot = 0;
+const WEDGE_LEN = () => wedgeLen;
+
+function updateWedge() {
+  // De crusher pauzeert kort aan beide zijkanten en beweegt sneller tussen de kanten.
+  // Smoothstep zorgt ervoor dat hij rustig afremt en weer vertrekt.
+  const travel = CRUSHER_TRAVEL_TIME;
+  const pause = CRUSHER_SIDE_PAUSE;
+  const halfCycle = travel + pause;
+  const phase = (t + travel * 0.5) % (2 * halfCycle);
+  let progress;
+  if (phase < travel) {
+    progress = phase / travel;
+    const eased = progress * progress * (3 - 2 * progress);
+    theta = -swingA + 2 * swingA * eased;
+    thetaDot = (2 * swingA * 6 * progress * (1 - progress)) / travel;
+  } else if (phase < halfCycle) {
+    theta = swingA;
+    thetaDot = 0;
+  } else if (phase < halfCycle + travel) {
+    progress = (phase - halfCycle) / travel;
+    const eased = progress * progress * (3 - 2 * progress);
+    theta = swingA - 2 * swingA * eased;
+    thetaDot = -(2 * swingA * 6 * progress * (1 - progress)) / travel;
+  } else {
+    theta = -swingA;
+    thetaDot = 0;
+  }
+
+  // Polygoon van de crusher (nodig voor botsingen!)
+  wedgePoly = [{ x: P.x, y: P.y }];
+  const K = 8, len = WEDGE_LEN();
+  for (let k = 0; k <= K; k++) {
+    const a = theta - WEDGE_HALF + (2 * WEDGE_HALF * k) / K;
+    wedgePoly.push({
+      x: P.x + len * Math.sin(a),
+      y: P.y - len * Math.cos(a)
+    });
+  }
+  const c0 = { x: 0, y: 0 };
+  wedgePoly.forEach(p => { c0.x += p.x; c0.y += p.y; });
+  c0.x /= wedgePoly.length; c0.y /= wedgePoly.length;
+  wedgeN = wedgePoly.map((a, i) => {
+    const b = wedgePoly[(i + 1) % wedgePoly.length];
+    let nx = (b.y - a.y), ny = -(b.x - a.x);
+    const l = Math.hypot(nx, ny) || 1;
+    nx /= l; ny /= l;
+    const mx = (a.x + b.x) / 2 - c0.x, my = (a.y + b.y) / 2 - c0.y;
+    if (nx * mx + ny * my < 0) { nx = -nx; ny = -ny; }
+    return { x: nx, y: ny };
+  });
+
+  // Side-hit geluid
+  try {
+    if (typeof window._lastAbsTheta === "undefined") window._lastAbsTheta = 0;
+    const absT = Math.abs(theta);
+    if (absT > swingA * 0.97 && window._lastAbsTheta <= swingA * 0.97) {
+      playSideHit();
+    }
+    window._lastAbsTheta = absT;
+  } catch (e) {}
+
+  // Swoosh bij richtingwisseling
+  try {
+    if (typeof window._lastThetaDot === "undefined") window._lastThetaDot = 0;
+    if (window._lastThetaDot * thetaDot < 0 && Math.abs(thetaDot) > 0.15) {
+      playCrusherSwoosh();
+    }
+    window._lastThetaDot = thetaDot;
+  } catch (e) {}
+}
+// ===== SATISFYLAB SOUND SYSTEM =====
+
+let soundContext = null;
+let soundMaster = null;
+let soundEnabled = true;
+let soundVolume = 0.35;
+let lastBallSound = 0;
+let lastCrusherSound = 0;
+
+function initSound() {
+    const AudioContextClass =
+        window.AudioContext || window.webkitAudioContext;
+
+    if (!AudioContextClass) return;
+
+    if (!soundContext) {
+        soundContext = new AudioContextClass();
+
+        soundMaster = soundContext.createGain();
+        soundMaster.gain.value = soundEnabled ? soundVolume : 0;
+        soundMaster.connect(soundContext.destination);
+    }
+
+    if (soundContext.state !== "running") {
+        soundContext.resume();
+    }
+}
+
+function playBallHit(impact = 1) {
+  if (!soundEnabled) return;
+  initSound();
+  if (!soundContext || !soundMaster) return;
+
+  const now = performance.now();
+
+  // Veel strengere cooldown bij veel ballen
+  const minGap = balls.length > 80 ? 120
+               : balls.length > 40 ? 80
+               : balls.length > 20 ? 50
+               : 35;
+
+  if (now - lastBallSound < minGap) return;
+  lastBallSound = now;
+
+  // Zwakkere hits negeren als het druk is
+  if (balls.length > 50 && impact < 2.5) return;
+
+  const strength = Math.min(1, Math.max(0.2, impact / 6));
+  const t = soundContext.currentTime;
+
+  // Volume lager bij veel ballen
+  const volScale = balls.length > 100 ? 0.35
+                 : balls.length > 50  ? 0.55
+                 : 1;
+
+  const osc = soundContext.createOscillator();
+  const gain = soundContext.createGain();
+  osc.type = "sine";
+  osc.frequency.setValueAtTime(1100 + strength * 400, t);
+  osc.frequency.exponentialRampToValueAtTime(450, t + 0.03);
+
+  gain.gain.setValueAtTime(0.0001, t);
+  gain.gain.linearRampToValueAtTime(0.09 * strength * volScale, t + 0.003);
+  gain.gain.exponentialRampToValueAtTime(0.0001, t + 0.04);
+
+  osc.connect(gain);
+  gain.connect(soundMaster);
+  osc.start(t);
+  osc.stop(t + 0.045);
+}
+
+function playCrusherSound() {
+  if (!soundEnabled) return;
+  initSound();
+  if (!soundContext) return;
+
+  const now = performance.now();
+  if (now - lastCrusherSound < 70) return;
+  lastCrusherSound = now;
+
+  const t = soundContext.currentTime;
+
+  // Diepe crush-impact
+  const osc = soundContext.createOscillator();
+  const gain = soundContext.createGain();
+  osc.type = "triangle";
+  osc.frequency.setValueAtTime(140, t);
+  osc.frequency.exponentialRampToValueAtTime(45, t + 0.12);
+  gain.gain.setValueAtTime(0.0001, t);
+  gain.gain.linearRampToValueAtTime(0.55, t + 0.01);
+  gain.gain.exponentialRampToValueAtTime(0.0001, t + 0.14);
+  osc.connect(gain);
+  gain.connect(soundMaster);
+  osc.start(t);
+  osc.stop(t + 0.15);
+
+  // Korte noise "crunch"
+  const len = Math.floor(soundContext.sampleRate * 0.08);
+  const buffer = soundContext.createBuffer(1, len, soundContext.sampleRate);
+  const data = buffer.getChannelData(0);
+  for (let i = 0; i < len; i++) data[i] = (Math.random() * 2 - 1) * (1 - i / len);
+  const noise = soundContext.createBufferSource();
+  const filter = soundContext.createBiquadFilter();
+  const nGain = soundContext.createGain();
+  noise.buffer = buffer;
+  filter.type = "bandpass";
+  filter.frequency.value = 1200;
+  filter.Q.value = 1.2;
+  nGain.gain.setValueAtTime(0.32, t);
+  nGain.gain.exponentialRampToValueAtTime(0.0001, t + 0.08);
+  noise.connect(filter);
+  filter.connect(nGain);
+  nGain.connect(soundMaster);
+  noise.start(t);
+  noise.stop(t + 0.09);
+}
+
+function playCrusherSwoosh() {
+  if (!soundEnabled) return;
+  initSound();
+  if (!soundContext) return;
+
+  const t = soundContext.currentTime;
+  const osc = soundContext.createOscillator();
+  const filter = soundContext.createBiquadFilter();
+  const gain = soundContext.createGain();
+
+  osc.type = "sawtooth";
+  osc.frequency.setValueAtTime(220, t);
+  osc.frequency.exponentialRampToValueAtTime(90, t + 0.18);
+
+  filter.type = "lowpass";
+  filter.frequency.setValueAtTime(1800, t);
+  filter.frequency.exponentialRampToValueAtTime(400, t + 0.18);
+
+  gain.gain.setValueAtTime(0.0001, t);
+  gain.gain.linearRampToValueAtTime(0.40, t + 0.02);
+  gain.gain.exponentialRampToValueAtTime(0.0001, t + 0.2);
+
+  osc.connect(filter);
+  filter.connect(gain);
+  gain.connect(soundMaster);
+  osc.start(t);
+  osc.stop(t + 0.22);
+}
+
+function playSideHit() {
+  if (!soundEnabled) return;
+  initSound();
+  if (!soundContext || !soundMaster) return;
+
+  const now = performance.now();
+  if (now - (window._lastSideHitSound || 0) < 220) return;
+  window._lastSideHitSound = now;
+
+  const t = soundContext.currentTime;
+
+  // Korte, harde metalen impact met een duidelijke resonerende nagalm.
+  const partials = [
+    { frequency: 430, volume: 0.24, decay: 0.48 },
+    { frequency: 690, volume: 0.19, decay: 0.62 },
+    { frequency: 1130, volume: 0.13, decay: 0.72 },
+    { frequency: 1780, volume: 0.075, decay: 0.55 }
+  ];
+
+  for (const part of partials) {
+    const osc = soundContext.createOscillator();
+    const gain = soundContext.createGain();
+    osc.type = "sine";
+    osc.frequency.setValueAtTime(part.frequency * 1.12, t);
+    osc.frequency.exponentialRampToValueAtTime(part.frequency, t + 0.035);
+    gain.gain.setValueAtTime(0.0001, t);
+    gain.gain.linearRampToValueAtTime(part.volume, t + 0.004);
+    gain.gain.exponentialRampToValueAtTime(0.0001, t + part.decay);
+    osc.connect(gain);
+    gain.connect(soundMaster);
+    osc.start(t);
+    osc.stop(t + part.decay + 0.02);
+  }
+
+  // Scherpe tik op het moment van contact, alsof metaal op metaal slaat.
+  const len = Math.floor(soundContext.sampleRate * 0.11);
+  const buffer = soundContext.createBuffer(1, len, soundContext.sampleRate);
+  const data = buffer.getChannelData(0);
+  for (let i = 0; i < len; i++) {
+    data[i] = (Math.random() * 2 - 1) * Math.pow(1 - i / len, 2.4);
+  }
+  const noise = soundContext.createBufferSource();
+  const filter = soundContext.createBiquadFilter();
+  const noiseGain = soundContext.createGain();
+  noise.buffer = buffer;
+  filter.type = "highpass";
+  filter.frequency.setValueAtTime(1800, t);
+  filter.Q.value = 0.8;
+  noiseGain.gain.setValueAtTime(0.0001, t);
+  noiseGain.gain.linearRampToValueAtTime(0.34, t + 0.002);
+  noiseGain.gain.exponentialRampToValueAtTime(0.0001, t + 0.105);
+  noise.connect(filter);
+  filter.connect(noiseGain);
+  noiseGain.connect(soundMaster);
+  noise.start(t);
+  noise.stop(t + 0.115);
+
+  // Een korte lage dreun geeft de metalen klap gewicht.
+  const thud = soundContext.createOscillator();
+  const thudGain = soundContext.createGain();
+  thud.type = "triangle";
+  thud.frequency.setValueAtTime(125, t);
+  thud.frequency.exponentialRampToValueAtTime(55, t + 0.13);
+  thudGain.gain.setValueAtTime(0.0001, t);
+  thudGain.gain.linearRampToValueAtTime(0.24, t + 0.004);
+  thudGain.gain.exponentialRampToValueAtTime(0.0001, t + 0.16);
+  thud.connect(thudGain);
+  thudGain.connect(soundMaster);
+  thud.start(t);
+  thud.stop(t + 0.17);
+}
+
+function playExplosion() {
+  if (!soundEnabled) return;
+  initSound();
+  if (!soundContext || !soundMaster) return;
+
+  const t = soundContext.currentTime;
+
+  // Diepe boom
+  const osc = soundContext.createOscillator();
+  const gain = soundContext.createGain();
+  osc.type = "sine";
+  osc.frequency.setValueAtTime(120, t);
+  osc.frequency.exponentialRampToValueAtTime(30, t + 0.7);
+  gain.gain.setValueAtTime(0.0001, t);
+  gain.gain.linearRampToValueAtTime(0.55, t + 0.02);
+  gain.gain.exponentialRampToValueAtTime(0.0001, t + 0.85);
+  osc.connect(gain);
+  gain.connect(soundMaster);
+  osc.start(t);
+  osc.stop(t + 0.9);
+
+  // Ruis / crunch
+  const len = Math.floor(soundContext.sampleRate * 0.7);
+  const buffer = soundContext.createBuffer(1, len, soundContext.sampleRate);
+  const data = buffer.getChannelData(0);
+  for (let i = 0; i < len; i++) {
+    data[i] = (Math.random() * 2 - 1) * Math.pow(1 - i / len, 1.5);
+  }
+  const noise = soundContext.createBufferSource();
+  const filter = soundContext.createBiquadFilter();
+  const nGain = soundContext.createGain();
+  noise.buffer = buffer;
+  filter.type = "lowpass";
+  filter.frequency.setValueAtTime(2200, t);
+  filter.frequency.exponentialRampToValueAtTime(300, t + 0.7);
+  nGain.gain.setValueAtTime(0.0001, t);
+  nGain.gain.linearRampToValueAtTime(0.4, t + 0.03);
+  nGain.gain.exponentialRampToValueAtTime(0.0001, t + 0.75);
+  noise.connect(filter);
+  filter.connect(nGain);
+  nGain.connect(soundMaster);
+  noise.start(t);
+  noise.stop(t + 0.8);
+}
+// Browser audio starten na eerste gebruikersinteractie
+document.addEventListener("pointerdown", async () => {
+    initSound();
+
+    if (soundContext && soundContext.state !== "running") {
+        try {
+            await soundContext.resume();
+        } catch (err) {
+            console.warn("Audio kon niet worden gestart:", err);
+        }
+    }
+
+    if (soundMaster) {
+        soundMaster.gain.value = soundEnabled ? soundVolume : 0;
+    }
+});
+
+const soundPrompt = document.getElementById("soundPrompt");
+const enableSoundBtn = document.getElementById("enableSoundBtn");
+
+enableSoundBtn.addEventListener("click", async () => {
+    initSound();
+
+    try {
+        if (soundContext && soundContext.state !== "running") {
+            await soundContext.resume();
+        }
+
+        if (!soundContext || soundContext.state !== "running") {
+            throw new Error("Audio kon niet worden geactiveerd.");
+        }
+
+        soundEnabled = true;
+        soundToggle.checked = true;
+
+        if (soundMaster) {
+            soundMaster.gain.value = soundVolume;
+        }
+
+        soundPrompt.style.display = "none";
+
+    } catch (err) {
+        alert("Sound could not be activated. Please try again.");
+        console.warn(err);
+    }
+});
+
+// ===== SOUND SETTINGS =====
+
+const soundToggle = document.getElementById("soundToggle");
+const soundVolumeSlider = document.getElementById("soundVolume");
+const soundVolumeVal = document.getElementById("soundVolumeVal");
+
+soundToggle.addEventListener("change", () => {
+    soundEnabled = soundToggle.checked;
+
+    if (soundMaster) {
+        soundMaster.gain.value = soundEnabled ? soundVolume : 0;
+    }
+});
+
+soundVolumeSlider.addEventListener("input", () => {
+    soundVolume = Number(soundVolumeSlider.value) / 100;
+
+    soundVolumeVal.textContent = soundVolumeSlider.value + "%";
+
+    if (soundMaster) {
+        soundMaster.gain.value = soundEnabled ? soundVolume : 0;
+    }
+});
+
+
+function bounce(b, nx, ny, vwx, vwy, e) {
+  const rx = b.vx - vwx;
+  const ry = b.vy - vwy;
+  const vn = rx * nx + ry * ny;
+
+  if (vn < 0) {
+    const impact = -vn;
+
+    const j = -(1 + e) * vn; // geen extra impuls: botsingen voegen geen energie toe
+    b.vx += nx * j;
+    b.vy += ny * j;
+
+    // Sound on collisions with the environment
+    if (impact > 35) {
+      playBallHit(impact);
+    }
+
+    return impact;
+  }
+
+  return 0;
+}
+
+
+function collideWedge(b) {
+  const n = wedgePoly.length;
+  let best = Infinity, bqx = 0, bqy = 0, inside = true;
+  let maxSd = -Infinity, maxI = 0;
+  for (let i = 0; i < n; i++) {
+    const a = wedgePoly[i], c = wedgePoly[(i + 1) % n];
+    const ex = c.x - a.x, ey = c.y - a.y;
+    let tt = ((b.x - a.x) * ex + (b.y - a.y) * ey) / (ex * ex + ey * ey);
+    tt = Math.max(0, Math.min(1, tt));
+    const qx = a.x + ex * tt, qy = a.y + ey * tt;
+    const d2 = (b.x - qx) ** 2 + (b.y - qy) ** 2;
+    const sd = (b.x - a.x) * wedgeN[i].x + (b.y - a.y) * wedgeN[i].y;
+    if (sd > 0) inside = false;
+    if (sd > maxSd) { maxSd = sd; maxI = i; }
+    if (d2 < best) { best = d2; bqx = qx; bqy = qy; }
+  }
+  let nx, ny, pen;
+  if (inside) {
+    nx = wedgeN[maxI].x; ny = wedgeN[maxI].y; pen = -maxSd + rb;
+  } else {
+    const d = Math.sqrt(best);
+    if (d >= rb) return 0;
+    if (d < 1e-6) { nx = wedgeN[maxI].x; ny = wedgeN[maxI].y; }
+    else { nx = (b.x - bqx) / d; ny = (b.y - bqy) / d; }
+    pen = rb - d;
+  }
+  b.x += nx * pen; b.y += ny * pen;
+  const vwx = -thetaDot * (bqy - P.y), vwy = thetaDot * (bqx - P.x);
+  wedgeTouch = true;
+  wedgeSpeed = Math.hypot(vwx, vwy);
+  return bounce(b, nx, ny, vwx, vwy, 0.82);
+}
+
+function collideFloor(b) {
+  const nrm = b.x < P.x ? nL : nR;
+  const d = (b.x - P.x) * nrm.x + (b.y - P.y) * nrm.y;
+  if (d < rb) {
+    b.x += nrm.x * (rb - d); b.y += nrm.y * (rb - d);
+    return bounce(b, nrm.x, nrm.y, 0, 0, 0.48);
+  }
+  return 0;
+}
+
+function collideRing(b) {
+  const dx = b.x - cx, dy = b.y - cy;
+  const dist = Math.hypot(dx, dy);
+  if (dist > Ri - rb) {
+    const nx = dx / dist, ny = dy / dist;
+    b.x = cx + nx * (Ri - rb); b.y = cy + ny * (Ri - rb);
+    bounce(b, -nx, -ny, 0, 0, 0.82);
+  }
+}
+
+// Massief scharnierblok: ballen komen niet in het scharnier
+function collideHub(b) {
+  const dx = b.x - P.x, dy = b.y - P.y;
+  const minD = hubR + rb;
+  const d2 = dx * dx + dy * dy;
+  if (d2 >= minD * minD) return;
+  let d = Math.sqrt(d2), nx, ny;
+  if (d < 1e-6) { nx = 0; ny = -1; d = 0; } else { nx = dx / d; ny = dy / d; }
+  b.x = P.x + nx * minD; b.y = P.y + ny * minD;
+  bounce(b, nx, ny, 0, 0, 0.45);
+}
+
+// Is de crusher al in de richting van deze bal gekomen? (pas dan kan hij geplet worden)
+function wedgeReached(b) {
+  const dx = b.x - P.x, up = P.y - b.y;
+  const r = Math.hypot(dx, up) || 1;
+  const aBall = Math.atan2(dx, up);          // hoek t.o.v. recht omhoog
+  const tol = (rb * 1.2) / r;
+  return b.x < P.x ? (theta - WEDGE_HALF) <= aBall + tol
+                    : (theta + WEDGE_HALF) >= aBall - tol;
+}
+
+// Bal verdwijnt onmiddellijk; twee nieuwe ballen verschijnen aan de overkant.
+function crush(b) {
+  if (b.dead) return;
+
+  b.dead = true;
+  playCrusherSound();
+
+  // Spiegel de positie over het midden: links gecrusht = rechts spawnen, en omgekeerd.
+  const oppositeX = P.x - (b.x - P.x);
+
+  for (let k = 0; k < 2; k++) {
+    spawnQueue.push({
+      x: oppositeX + (k === 0 ? -1 : 1) * rb * 1.1,
+      y: b.y - rb * 0.5,
+      vx: (Math.random() - 0.5) * 180 * S,
+      vy: -(180 + Math.random() * 220) * S,
+      // Elke crush maakt een nieuwe kleur op basis van de gecrushte bal.
+      // Beide nieuwe ballen krijgen dezelfde kleur; bestaande ballen veranderen niet.
+      h: ((b.h ?? 20) + 137) % 360,
+      rh: ((b.h ?? 20) + 137) % 360,
+      cd: SPLIT_COOLDOWN,
+      pop: 0
+    });
+  }
+}
+
+// ---------- bal-bal botsingen (spatial grid) ----------
+let gridHead = new Int32Array(1), gridNext = new Int32Array(1), gridW = 1, gridH = 1;
+
+
+function collideBalls() {
+  const n = balls.length;
+  const cell = rb * 2;
+  const md = rb * 2;
+  const md2 = md * md;
+
+  // Meer correctierondes wanneer er veel ballen zijn
+  const passes = n > 300 ? 2 : n > 150 ? 2 : 3;
+
+  gridW = Math.ceil(W / cell) + 3;
+  gridH = Math.ceil(H / cell) + 3;
+
+  if (gridHead.length < gridW * gridH) {
+    gridHead = new Int32Array(gridW * gridH);
+  }
+
+  if (gridNext.length < n) {
+    gridNext = new Int32Array(n + 500);
+  }
+
+  for (let pass = 0; pass < passes; pass++) {
+
+    // Grid opnieuw opbouwen bij iedere pass
+    gridHead.fill(-1, 0, gridW * gridH);
+
+    for (let i = 0; i < n; i++) {
+      const b = balls[i];
+
+      const gx = Math.max(0, Math.min(
+        gridW - 1, Math.floor(b.x / cell) + 1
+      ));
+
+      const gy = Math.max(0, Math.min(
+        gridH - 1, Math.floor(b.y / cell) + 1
+      ));
+
+      const idx = gy * gridW + gx;
+
+      gridNext[i] = gridHead[idx];
+      gridHead[idx] = i;
+
+      b.gx = gx;
+      b.gy = gy;
+    }
+
+    for (let i = 0; i < n; i++) {
+      const a = balls[i];
+
+      for (let oy = -1; oy <= 1; oy++) {
+        const gy = a.gy + oy;
+        if (gy < 0 || gy >= gridH) continue;
+
+        for (let ox = -1; ox <= 1; ox++) {
+          const gx = a.gx + ox;
+          if (gx < 0 || gx >= gridW) continue;
+
+          for (
+            let j = gridHead[gy * gridW + gx];
+            j !== -1;
+            j = gridNext[j]
+          ) {
+            if (j <= i) continue;
+
+            const b = balls[j];
+
+            const dx = b.x - a.x;
+            const dy = b.y - a.y;
+            const d2 = dx * dx + dy * dy;
+
+            if (d2 >= md2) continue;
+
+            let d = Math.sqrt(d2);
+            let nx, ny;
+
+            if (d < 1e-6) {
+              const ang = Math.random() * TAU;
+              nx = Math.cos(ang);
+              ny = Math.sin(ang);
+              d = 0;
+            } else {
+              nx = dx / d;
+              ny = dy / d;
+            }
+
+            // Geleidelijke positiecorrectie
+            const correction = 0.8;
+            const pen = (md - d) * 0.5 * correction;
+
+            a.x -= nx * pen;
+            a.y -= ny * pen;
+            b.x += nx * pen;
+            b.y += ny * pen;
+
+            // Bestaande botsingsfysica behouden
+            const vn =
+              (b.vx - a.vx) * nx +
+              (b.vy - a.vy) * ny;
+
+            if (pass === 0 && vn < -0.5) {
+              playBallHit(Math.abs(vn));
+            }
+
+            if (vn < 0) {
+              const jj = -0.84 * vn; // gedempte botsing: ballen versnellen niet bij contact
+
+              a.vx -= nx * jj;
+              a.vy -= ny * jj;
+
+              b.vx += nx * jj;
+              b.vy += ny * jj;
+            }
+          }
+        }
+      }
+    }
+  }
+}
+
+
+// ---------- OVERFLOW: de ring explodeert pas als de arena echt vol zit ----------
+function checkOverflow(dt) {
+  checkAcc += dt;
+  if (checkAcc < 0.1) return;
+  const span = checkAcc; checkAcc = 0;
+  let cnt = 0;
+  for (let i = 0; i < balls.length; i++) if (balls[i].y < zoneY) cnt++;
+  const filled = (cnt * Math.PI * rb * rb) / zoneArea;
+  if (filled >= OVERFLOW_FILL) overflowTimer += span;
+  else overflowTimer = Math.max(0, overflowTimer - span);
+  // noodrem (alleen om te voorkomen dat een traag apparaat vastloopt)
+  if (overflowTimer >= OVERFLOW_HOLD || balls.length > 5000) startBurst();
+}
+
+
+function startBurst() {
+  state = "burst"; burstT = 0;
+  playExplosion();
+  pieces = []; // geen ring-stukjes meer
+  for (const b of balls) {
+    b.vx += ((b.x - cx) / R) * 350 * S + (Math.random() - 0.5) * 100 * S;
+    b.vy += ((b.y - cy) / R) * 350 * S - Math.random() * 250 * S;
+  }
+}
+
+function squeezed(b) {
+  const nrm = b.x < P.x ? nL : nR;
+  const d = (b.x - P.x) * nrm.x + (b.y - P.y) * nrm.y;      // afstand tot vloer
+  if (d < rb * 2.4) return true;
+  const dist = Math.hypot(b.x - cx, b.y - cy);               // afstand tot ring
+  return dist > Ri - rb * 2.4;
+}
+
+function step(dt) {
+  t += dt;
+  updateWedge();
+  const n = balls.length;
+
+  for (let i = 0; i < n; i++) {
+    const b = balls[i];
+    b.cd -= dt;
+    if (b.pop > 0) b.pop -= dt;
+    b.vy += G * dt;
+    b.x += b.vx * dt; b.y += b.vy * dt;
+
+    // 1. normale botsingen met ring en vloer
+    if (state === "play") collideRing(b);
+    collideFloor(b);
+    collideHub(b);
+
+    // 2. crusher duwt de bal weg
+    wedgeTouch = false;
+    collideWedge(b);
+
+    // 3. GEPLET? Alleen als de crusher naar de vloer toe beweegt en de bal ertussen zit
+    const closing = b.x < P.x ? thetaDot < -0.05 : thetaDot > 0.05;
+    if (state === "play" && !b.dead && wedgeTouch && closing && b.cd <= 0 && wedgeReached(b) && squeezed(b)) {
+      crush(b);
+      continue; // gecrushte bal krijgt geen verdere physics
+    }
+
+    // 4. muren nogmaals oplossen
+    if (state === "play") collideRing(b);
+    collideFloor(b);
+    collideHub(b);
+  }
+
+  if (spawnQueue.length || fx.length || sparks.length) {
+    if (spawnQueue.length) {
+      balls = balls.filter(b => !b.dead);
+      for (const nb of spawnQueue) balls.push(nb);
+      spawnQueue = [];
+    }
+    for (const f of fx) f.age += dt;
+    fx = fx.filter(f => f.age < 0.35);
+    for (const sp of sparks) {
+      sp.life -= dt; sp.vy += G * 0.6 * dt;
+      sp.x += sp.vx * dt; sp.y += sp.vy * dt;
+    }
+    sparks = sparks.filter(sp => sp.life > 0);
+  }
+
+  if (state === "play") {
+    collideBalls();
+    checkOverflow(dt);
+  }
+
+  if (state === "burst") {
+    burstT += dt;
+    for (const p of pieces) {
+      p.vy += 800 * S * dt;
+      p.x += p.vx * dt; p.y += p.vy * dt;
+      p.rot += p.vr * dt;
+    }
+    balls = balls.filter(b => b.y < H + 100 && b.x > -100 && b.x < W + 100);
+    if (burstT > 4) { finishRun(); reset(); }
+  }
+}
+
+// =====================================================================
+//                              TEKENEN
+// =====================================================================
+
+// ---------- ballen als echte, glanzende bollen (sprites) ----------
+
+function makeBallSprite(h, s, l) {
+  const r = rb * dpr, pad = 2, SZ = Math.ceil(2 * r) + pad * 2;
+  const c = document.createElement("canvas");
+  c.width = SZ; c.height = SZ;
+  const g = c.getContext("2d");
+  const cc = SZ / 2;
+
+  // bol met licht van linksboven
+  const gr = g.createRadialGradient(cc - r * 0.35, cc - r * 0.4, r * 0.08, cc, cc, r);
+  gr.addColorStop(0,    `hsl(${h},${s * 0.6}%,${Math.min(92, l + 30)}%)`);
+  gr.addColorStop(0.35, `hsl(${h},${s}%,${l}%)`);
+  gr.addColorStop(0.85, `hsl(${h},${s}%,${Math.max(12, l - 24)}%)`);
+  gr.addColorStop(1,    `hsl(${h},${s}%,${Math.max(8, l - 36)}%)`);
+  g.fillStyle = gr;
+  g.beginPath(); g.arc(cc, cc, r, 0, TAU); g.fill();
+
+  // weerkaatst licht rechtsonder
+  g.save();
+  g.beginPath(); g.arc(cc, cc, r, 0, TAU); g.clip();
+  const g2 = g.createRadialGradient(cc + r * 0.3, cc + r * 0.6, 0, cc + r * 0.3, cc + r * 0.6, r * 0.7);
+  g2.addColorStop(0, "rgba(255,255,255,0.22)"); g2.addColorStop(1, "rgba(255,255,255,0)");
+  g.fillStyle = g2; g.fillRect(0, 0, SZ, SZ);
+  g.restore();
+
+  // glanzende highlight
+  const g3 = g.createRadialGradient(cc - r * 0.4, cc - r * 0.45, 0, cc - r * 0.4, cc - r * 0.45, r * 0.38);
+  g3.addColorStop(0, "rgba(255,255,255,0.95)"); g3.addColorStop(1, "rgba(255,255,255,0)");
+  g.fillStyle = g3;
+  g.beginPath(); g.arc(cc - r * 0.4, cc - r * 0.45, r * 0.38, 0, TAU); g.fill();
+
+  return { c, size: SZ / dpr };
+}
+
+function drawBalls() {
+  for (let i = 0; i < balls.length; i++) {
+    const b = balls[i];
+    if (b.dead) continue;
+
+    const hue = (b.h ?? 20) % 360;
+    const hi = Math.round(hue / 4) % 90;
+    const sp = hueSprites[hi] || (hueSprites[hi] = makeBallSprite(hi * 4, 78, 58));
+
+    let size = sp.size;
+
+    if (b.squashing) {
+      const p = Math.min(1, b.squashT / b.squashDur);
+      // platter: smaller in hoogte, iets breder
+      const scaleY = 1 - p * 0.85;
+      const scaleX = 1 + p * 0.45;
+      ctx.drawImage(
+        sp.c,
+        b.x - (size * scaleX) / 2,
+        b.y - (size * scaleY) / 2,
+        size * scaleX,
+        size * scaleY
+      );
+    } else {
+      ctx.drawImage(sp.c, b.x - size / 2, b.y - size / 2, size, size);
+    }
+  }
+}
+// ---------- ring-stukken ----------
+function drawPiece(g, x, y, rot) {
+  const thick = R * 0.055, len = ((TAU * ((Ri + R) / 2)) / SEG) * 0.92;
+  g.save();
+  g.translate(x, y);
+  g.rotate(rot);
+  const gr = g.createLinearGradient(-thick / 2, 0, thick / 2, 0);
+  gr.addColorStop(0, "#6a6a94"); gr.addColorStop(0.5, "#4a4a70"); gr.addColorStop(1, "#2f2f4a");
+  g.fillStyle = gr;
+  g.fillRect(-thick / 2, -len / 2, thick, len);
+  g.fillStyle = "rgba(255,255,255,0.16)";                      // lichte binnenrand
+  g.fillRect(-thick / 2, -len / 2, thick * 0.14, len);
+  g.fillStyle = "rgba(0,0,0,0.3)";                             // donkere buitenrand
+  g.fillRect(thick / 2 - thick * 0.1, -len / 2, thick * 0.1, len);
+  g.fillStyle = "#1f1f33";                                     // bout
+  g.beginPath(); g.arc(0, 0, thick * 0.14, 0, TAU); g.fill();
+  g.fillStyle = "rgba(255,255,255,0.35)";
+  g.beginPath(); g.arc(-thick * 0.04, -thick * 0.04, thick * 0.05, 0, TAU); g.fill();
+  g.restore();
+}
+
+// ---------- vaste lagen (1x getekend, daarna alleen gekopieerd) ----------
+function makeLayer() {
+  const c = document.createElement("canvas");
+  c.width = Math.round(W * dpr); c.height = Math.round(H * dpr);
+  const g = c.getContext("2d");
+  g.setTransform(dpr, 0, 0, dpr, 0, 0);
+  return { c, g };
+}
+
+function bolt(g, x, y, r) {
+  g.fillStyle = "#2c2c48";
+  g.beginPath(); g.arc(x, y, r, 0, TAU); g.fill();
+  g.fillStyle = "rgba(255,255,255,0.4)";
+  g.beginPath(); g.arc(x - r * 0.3, y - r * 0.3, r * 0.4, 0, TAU); g.fill();
+}
+
+function buildLayers() {
+  const base = makeLayer(), ring = makeLayer();
+  const g = base.g;
+
+  g.fillStyle = "#0b0b14"; g.fillRect(0, 0, W, H);
+
+  // titel
+  g.textAlign = "center";
+  g.fillStyle = "#fff";
+  g.font = `bold ${R * 0.1}px "Arial Narrow", Arial, sans-serif`;
+  g.fillText("Will It Overflow?", cx, cy - R - R * 0.17);
+  g.fillStyle = "#8a8aa8";
+  g.font = `${R * 0.045}px Arial, sans-serif`;
+  g.fillText("every hit splits a ball", cx, cy - R - R * 0.09);
+
+  // arena-achtergrond met diepte
+  const bg = g.createRadialGradient(cx, cy - R * 0.25, R * 0.1, cx, cy, Ri);
+  bg.addColorStop(0, "#17172e"); bg.addColorStop(1, "#090913");
+  g.fillStyle = bg;
+  g.beginPath(); g.arc(cx, cy, Ri, 0, TAU); g.fill();
+  g.strokeStyle = "rgba(130,130,200,0.07)"; g.lineWidth = 1;
+  for (const f of [0.33, 0.66]) { g.beginPath(); g.arc(cx, cy, Ri * f, 0, TAU); g.stroke(); }
+  const sh = g.createRadialGradient(cx, cy, Ri * 0.82, cx, cy, Ri);
+  sh.addColorStop(0, "rgba(0,0,0,0)"); sh.addColorStop(1, "rgba(0,0,0,0.55)");
+  g.fillStyle = sh;
+  g.beginPath(); g.arc(cx, cy, Ri, 0, TAU); g.fill();
+
+    // ----- gebogen vloer (simpel) -----
+  const phi = 0.22, aL = Math.PI - phi, aR = phi;
+  g.save();
+  g.beginPath();
+  g.moveTo(P.x, P.y);
+  g.lineTo(L.x, L.y);
+  g.arc(cx, cy, Ri, aL, aR, true);
+  g.closePath();
+
+  const fg = g.createLinearGradient(0, L.y, 0, cy + Ri);
+  fg.addColorStop(0, "#9a9ab8");
+  fg.addColorStop(0.55, "#6e6e92");
+  fg.addColorStop(1, "#48486a");
+  g.fillStyle = fg;
+  g.fill();
+
+  // 2 subtiele groeven (niet 4)
+  g.clip();
+  for (const k of [1, 3]) {
+    const rr = Ri - k * R * 0.05;
+    g.beginPath();
+    g.arc(cx, cy, rr, aL, aR, true);
+    g.strokeStyle = "rgba(20,20,40,0.35)";
+    g.lineWidth = 1.5;
+    g.stroke();
+  }
+  g.restore();
+
+  // Eenvoudige randen van de hellingen (geen bouten, geen dwarse naden)
+  for (const E of [L, Rr]) {
+    g.beginPath();
+    g.moveTo(P.x, P.y);
+    g.lineTo(E.x, E.y);
+    g.strokeStyle = "rgba(15,15,35,0.5)";
+    g.lineWidth = R * 0.012;
+    g.stroke();
+    g.beginPath();
+    g.moveTo(P.x, P.y);
+    g.lineTo(E.x, E.y);
+    g.strokeStyle = "rgba(210,210,235,0.55)";
+    g.lineWidth = R * 0.005;
+    g.stroke();
+  }
+
+  // Eenvoudige plaat onder de naaf
+  const hp = g.createRadialGradient(P.x - R * 0.02, P.y - R * 0.02, R * 0.01, P.x, P.y, hubR);
+  hp.addColorStop(0, "#6a6a90");
+  hp.addColorStop(1, "#2e2e48");
+  g.fillStyle = hp;
+  g.beginPath();
+  g.arc(P.x, P.y, hubR, 0, TAU);
+  g.fill();
+  g.strokeStyle = "rgba(255,255,255,0.25)";
+  g.lineWidth = 1.5;
+  g.stroke();
+
+  // ----- ring (aparte laag zodat hij kan exploderen) -----
+  const rg = ring.g, Rmid = (Ri + R) / 2;
+  for (let i = 0; i < SEG; i++) {
+    const a = ((i + 0.5) / SEG) * TAU;
+    drawPiece(rg, cx + Math.cos(a) * Rmid, cy + Math.sin(a) * Rmid, a);
+  }
+  rg.strokeStyle = "rgba(150,150,230,0.22)"; rg.lineWidth = 1.5;
+  rg.beginPath(); rg.arc(cx, cy, Ri, 0, TAU); rg.stroke();
+  rg.strokeStyle = "rgba(0,0,0,0.5)";
+  rg.beginPath(); rg.arc(cx, cy, R + 0.5, 0, TAU); rg.stroke();
+
+  baseLayer = base; ringLayer = ring;
+}
+
+// ---------- de crusher ----------
+function drawWedge() {
+  const len = WEDGE_LEN(), hw = WEDGE_HALF;
+  const A0 = -Math.PI / 2 - hw, A1 = -Math.PI / 2 + hw;
+  const path = (r, a0, a1) => {
+    ctx.beginPath();
+    ctx.moveTo(0, 0);
+    ctx.arc(0, 0, r, a0, a1);
+    ctx.closePath();
+  };
+
+  ctx.save();
+  ctx.translate(P.x, P.y);
+  ctx.rotate(theta);
+
+  // Body
+  const sx = len * Math.sin(hw);
+  const body = ctx.createLinearGradient(-sx, 0, sx, 0);
+  body.addColorStop(0, "#8e91b0");
+  body.addColorStop(0.5, "#c5c7e0");
+  body.addColorStop(1, "#8e91b0");
+  ctx.fillStyle = body;
+  path(len, A0, A1);
+  ctx.fill();
+
+  // Lichte schaduw
+  const dark = ctx.createRadialGradient(0, 0, 0, 0, 0, len * 0.55);
+  dark.addColorStop(0, "rgba(15,15,35,0.4)");
+  dark.addColorStop(1, "rgba(15,15,35,0)");
+  ctx.fillStyle = dark;
+  path(len, A0, A1);
+  ctx.fill();
+
+  // 2 subtiele paneellijnen
+  ctx.save();
+  path(len, A0, A1);
+  ctx.clip();
+  for (const f of [0.38, 0.62]) {
+    ctx.beginPath();
+    ctx.arc(0, 0, len * f, A0, A1);
+    ctx.strokeStyle = "rgba(40,40,70,0.45)";
+    ctx.lineWidth = R * 0.005;
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.arc(0, 0, len * f + R * 0.004, A0, A1);
+    ctx.strokeStyle = "rgba(255,255,255,0.25)";
+    ctx.lineWidth = R * 0.0025;
+    ctx.stroke();
+  }
+  ctx.restore();
+
+  // Dunne sleuf
+  ctx.beginPath();
+  ctx.moveTo(0, -len * 0.22);
+  ctx.lineTo(0, -len * 0.72);
+  ctx.strokeStyle = "rgba(30,30,55,0.55)";
+  ctx.lineWidth = R * 0.022;
+  ctx.lineCap = "round";
+  ctx.stroke();
+
+  // ===== Bedrijfsnaam op de crusher =====
+ctx.fillStyle = "rgba(30,30,55,0.75)";
+ctx.font = `bold ${R * 0.038}px Arial, sans-serif`;
+ctx.textAlign = "center";
+ctx.textBaseline = "middle";
+ctx.fillText("SOVEXA LABS", 0, -len * 0.78);
+// =====================================
+  // Buitenrand
+  path(len, A0, A1);
+  ctx.strokeStyle = "rgba(255,255,255,0.4)";
+  ctx.lineWidth = R * 0.004;
+  ctx.stroke();
+
+  ctx.restore();
+
+  // Draaipunt
+  ctx.save();
+  ctx.translate(P.x, P.y);
+  const hg = ctx.createRadialGradient(-R * 0.015, -R * 0.015, R * 0.005, 0, 0, R * 0.09);
+  hg.addColorStop(0, "#d2d4ec");
+  hg.addColorStop(1, "#585a7e");
+  ctx.fillStyle = hg;
+  ctx.beginPath();
+  ctx.arc(0, 0, R * 0.088, 0, TAU);
+  ctx.fill();
+  ctx.strokeStyle = "#2c2c4a";
+  ctx.lineWidth = R * 0.005;
+  ctx.stroke();
+
+  ctx.fillStyle = "#a0a3c0";
+  ctx.beginPath();
+  ctx.arc(0, 0, R * 0.028, 0, TAU);
+  ctx.fill();
+  ctx.strokeStyle = "#2c2c4a";
+  ctx.lineWidth = R * 0.003;
+  ctx.stroke();
+  ctx.restore();
+}
+
+function draw() {
+
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.drawImage(baseLayer.c, 0, 0, W, H);
+
+  if (state === "play") ctx.drawImage(ringLayer.c, 0, 0, W, H);
+// tijdens burst: geen ring-stukjes tekenen
+
+  drawBalls();
+  drawWedge();
+
+  // teller (geen limiet meer: gewoon het aantal ballen)
+  ctx.textAlign = "center";
+  ctx.fillStyle = "#8a8aa8";
+  ctx.font = `${R * 0.05}px Arial, sans-serif`;
+  ctx.fillText(`${balls.length} balls`, cx, cy + R + R * 0.1);
+    // ====== verticale TikTok-opname ======
+recordCtx.fillStyle = "#000000";
+recordCtx.fillRect(0, 0, 1080, 1920);
+
+// Selecteer alleen het gebied rond de arena
+const cropW = R * 2.1;
+const cropH = cropW * (1920 / 1080);
+
+const cropX = (cx - cropW / 2) * dpr;
+const cropY = (cy - cropH / 2) * dpr;
+
+recordCtx.drawImage(
+  canvas,
+  cropX, cropY,
+  cropW * dpr, cropH * dpr,
+  0, 0,
+  1080, 1920
+);
+  
+}
+
+// ====== OPTIES: kleur, snelheid, opname ======
+const $ = id => document.getElementById(id);
+
+$("gear").addEventListener("click", () => $("panel").classList.toggle("open"));
+
+$("speed").addEventListener("input", e => {
+  simSpeed = parseFloat(e.target.value);
+  $("speedVal").textContent = simSpeed.toFixed(2).replace(/0$/, "") + "×";
+});
+
+$("restartBtn").addEventListener("click", () => reset());
+
+// --- opnemen ---
+let recorder = null, recChunks = [], recTimer = null, recStart = 0, recMime = "", lastRecordingUrl = null, recordingAudioDelay = null;
+
+function pickMime() {
+  const opts = [
+    "video/mp4;codecs=avc1,mp4a.40.2",
+    "video/mp4",
+    "video/webm;codecs=vp9,opus",
+    "video/webm;codecs=vp8,opus",
+    "video/webm"
+  ];
+  return opts.find(m => window.MediaRecorder && MediaRecorder.isTypeSupported(m)) || "";
+}
+
+async function startRecording() {
+  if (!window.MediaRecorder || !canvas.captureStream) {
+    alert("Your browser does not support recording this animation.");
+    return;
+  }
+
+  if (lastRecordingUrl) {
+    URL.revokeObjectURL(lastRecordingUrl);
+    lastRecordingUrl = null;
+  }
+  $("recDownload").hidden = true;
+
+  recMime = pickMime();
+
+  initSound();
+  if (soundContext && soundContext.state === "suspended") {
+    await soundContext.resume();
+  }
+
+  const target = parseInt($("recQuality").value, 10) || 0;
+  if (target) {
+    try {
+      setRenderScale(target / Math.min(W, H));
+    } catch (err) {
+      setRenderScale(displayDpr);
+      alert("This quality is too demanding. Choose a lower one.");
+      return;
+    }
+  }
+
+  const pixels = recordCanvas.width * recordCanvas.height;
+  const bitrate = Math.round(Math.min(60e6, Math.max(8e6, pixels * 60 * 0.08)));
+
+  let stream;
+  let audioDestination = null;
+
+  try {
+    const videoStream = recordCanvas.captureStream(30);
+    const tracks = [...videoStream.getVideoTracks()];
+
+    if (soundContext && soundMaster && soundEnabled) {
+      audioDestination = soundContext.createMediaStreamDestination();
+
+      recordingAudioDelay = soundContext.createDelay(2.0);
+      const delayMs = Math.max(0, Math.min(800, parseInt($("recAudioDelay").value, 10) || 180));
+      recordingAudioDelay.delayTime.value = delayMs / 1000;
+
+      soundMaster.connect(recordingAudioDelay);
+      recordingAudioDelay.connect(audioDestination);
+
+      // Silent keep-alive
+      const silentOsc = soundContext.createOscillator();
+      const silentGain = soundContext.createGain();
+      silentGain.gain.value = 0.00001;
+      silentOsc.frequency.value = 440;
+      silentOsc.connect(silentGain);
+      silentGain.connect(audioDestination);
+      silentOsc.start();
+
+      window._recSilentOsc = silentOsc;
+      window._recSilentGain = silentGain;
+
+      const audioTracks = audioDestination.stream.getAudioTracks();
+      tracks.push(...audioTracks);
+    }
+
+    stream = new MediaStream(tracks);
+
+    const recorderOptions = {
+      videoBitsPerSecond: bitrate,
+      audioBitsPerSecond: 128000
+    };
+    if (recMime) recorderOptions.mimeType = recMime;
+
+    recorder = new MediaRecorder(stream, recorderOptions);
+    recChunks = [];
+
+  } catch (err) {
+    restoreScale();
+    alert("Recording could not start. Try a lower quality.");
+    return;
+  }
+
+  recorder.ondataavailable = e => {
+    if (e.data && e.data.size) recChunks.push(e.data);
+  };
+
+  recorder.onstop = () => {
+    const finishedMime = recorder ? recorder.mimeType : recMime;
+    saveRecording(finishedMime);
+
+    stream.getTracks().forEach(track => track.stop());
+
+    if (audioDestination && recordingAudioDelay) {
+      try {
+        soundMaster.disconnect(recordingAudioDelay);
+        recordingAudioDelay.disconnect();
+      } catch (err) {}
+      recordingAudioDelay = null;
+      audioDestination = null;
+    }
+
+    if (window._recSilentOsc) {
+      try { window._recSilentOsc.stop(); } catch (e) {}
+      window._recSilentOsc = null;
+    }
+    if (window._recSilentGain) {
+      try { window._recSilentGain.disconnect(); } catch (e) {}
+      window._recSilentGain = null;
+    }
+  };
+
+  if ($("recRestart").checked) reset();
+
+  draw();
+  // Zorg dat de recordCanvas al 1 frame heeft
+  // (dit is al in je draw() functie)
+
+  recorder.start(250);
+  recStart = performance.now();
+
+  $("recBtn").classList.add("on");
+  updateRecLabel();
+  recTimer = setInterval(updateRecLabel, 500);
+}
+
+function saveRecording(recordedType) {
+  const type = recordedType || recMime || "video/webm";
+  const blob = new Blob(recChunks, { type });
+  const ext = type.includes("mp4") ? "mp4" : "webm";
+  recorder = null;
+  restoreScale();
+
+  if (!blob.size) {
+    alert("The recording is empty. Please try recording again.");
+    return;
+  }
+
+  lastRecordingUrl = URL.createObjectURL(blob);
+  const downloadLink = $("recDownload");
+  downloadLink.href = lastRecordingUrl;
+  downloadLink.download = `will-it-overflow.${ext}`;
+  downloadLink.hidden = false;
+  downloadLink.textContent = `↓ Download recording (${(blob.size / 1024 / 1024).toFixed(1)} MB)`;
+
+  if ($("recAutoDownload") && $("recAutoDownload").checked) {
+    downloadLink.click();
+  }
+}
+function updateRecLabel() {
+  const sec = Math.floor((performance.now() - recStart) / 1000);
+  const m = Math.floor(sec / 60), r = String(sec % 60).padStart(2, "0");
+  $("recBtn").textContent = `■ Stop recording (${m}:${r})`;
+}
+
+function stopRecording() {
+  if (recorder && recorder.state !== "inactive") recorder.stop();
+  clearInterval(recTimer);
+  $("recBtn").classList.remove("on");
+  $("recBtn").textContent = "● Start recording";
+}
+
+function restoreScale() {
+  if (dpr !== displayDpr) setRenderScale(displayDpr);
+}
+
+function updateRecInfo() {
+  const target = parseInt($("recQuality").value, 10) || 0;
+  const sc = target ? target / Math.min(W, H) : displayDpr;
+  $("recInfo").textContent = `Video resolution: ${Math.round(W * sc)} × ${Math.round(H * sc)} px` +
+    (target >= 1440 ? " (may be demanding for your device)" : "");
+}
+$("recQuality").addEventListener("change", updateRecInfo);
+
+function isRecording() { return recorder && recorder.state === "recording"; }
+
+// wordt aangeroepen als de overflow-animatie klaar is
+function finishRun() {
+  if (isRecording() && $("recAuto").checked) stopRecording();
+}
+
+$("recBtn").addEventListener("click", () => (isRecording() ? stopRecording() : startRecording()));
+
+// ====== geoptimaliseerde hoofdlus ======
+
+let last = performance.now();
+let acc = 0;
+
+const DT = 1 / 60;
+const MAX_STEPS = 5;
+
+let animationFrame = null;
+let isPageActive = !document.hidden;
+
+function loop(now) {
+  if (!isPageActive) return;
+
+  const frameTime = Math.min(0.05, (now - last) / 1000);
+  last = now;
+
+  acc += frameTime * simSpeed;
+
+  let steps = 0;
+
+  while (acc >= DT && steps < MAX_STEPS) {
+    step(DT);
+    acc -= DT;
+    steps++;
+  }
+
+  if (steps >= MAX_STEPS) {
+    acc = 0;
+  }
+
+  draw();
+
+  animationFrame = requestAnimationFrame(loop);
+}
+
+function handleVisibilityChange() {
+  isPageActive = !document.hidden;
+
+  if (isPageActive) {
+    last = performance.now();
+    acc = 0;
+
+    if (animationFrame === null) {
+      animationFrame = requestAnimationFrame(loop);
+    }
+  } else {
+    if (animationFrame !== null) {
+      cancelAnimationFrame(animationFrame);
+      animationFrame = null;
+    }
+  }
+}
+
+document.addEventListener("visibilitychange", handleVisibilityChange);
+
+if (isPageActive) {
+  animationFrame = requestAnimationFrame(loop);
+
+}
+
+window.addEventListener("resize", () => { if (!isRecording()) { resize(); updateRecInfo(); } });
+resize();
+updateRecInfo();
+
+</script>
+</body>
+</html>
